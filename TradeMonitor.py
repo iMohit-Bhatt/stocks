@@ -10,8 +10,23 @@ tz = timezone("Asia/Kolkata")
 load_dotenv()
 
 # Setup logging
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler('trading_logs.log'),
+        logging.StreamHandler()
+    ]
+)
 logger = logging.getLogger(__name__)
+
+def log_trade_activity(action, stock_symbol, details=None):
+    """Log all trade activities"""
+    timestamp = datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S")
+    log_message = f"[{timestamp}] {action}: {stock_symbol}"
+    if details:
+        log_message += f" - {details}"
+    logger.info(log_message)
 
 class TradeMonitor:
     def __init__(self):
@@ -57,6 +72,7 @@ class TradeMonitor:
                     new_symbols = set(new_trades.keys()) - set(self.trades.keys())
                     if new_symbols:
                         logger.info(f"New trades detected: {new_symbols}")
+                        log_trade_activity("NEW_TRADES_DETECTED", ", ".join(new_symbols))
                         # Subscribe to new instruments
                         if self.kws and self.is_connected:
                             new_tokens = [int(new_trades[symbol]["instrument_token"]) for symbol in new_symbols]
@@ -93,6 +109,7 @@ class TradeMonitor:
                         self.kws.subscribe(new_tokens)
                         self.kws.set_mode(self.kws.MODE_QUOTE, new_tokens)
                         logger.info(f"✅ Subscribed to new instruments: {new_symbols}")
+                        log_trade_activity("SUBSCRIBED_TO_NEW_TRADES", ", ".join(new_symbols))
                         
         except Exception as e:
             logger.error(f"Error reloading trades: {e}")
@@ -119,6 +136,7 @@ class TradeMonitor:
         """Modify stop loss order for a trade"""
         try:
             trade = self.trades[stock_symbol]
+            old_stop_loss = trade["stop_loss"]
             
             # Cancel existing stop loss order
             self.kite.cancel_order(
@@ -126,6 +144,7 @@ class TradeMonitor:
                 order_id=trade["sl_order_id"]
             )
             logger.info(f"Cancelled existing SL order for {stock_symbol}")
+            log_trade_activity("STOPLOSS_CANCELLED", stock_symbol, f"Old SL: {old_stop_loss}")
             
             # Place new stop loss order
             sl_transaction_type = (self.kite.TRANSACTION_TYPE_SELL 
@@ -151,10 +170,12 @@ class TradeMonitor:
             self.save_trades()
             
             logger.info(f"✅ Modified SL for {stock_symbol}: {new_stop_loss}")
+            log_trade_activity("STOPLOSS_MODIFIED", stock_symbol, f"Old: {old_stop_loss} → New: {new_stop_loss}")
             return True
             
         except Exception as e:
             logger.error(f"❌ Error modifying SL for {stock_symbol}: {e}")
+            log_trade_activity("STOPLOSS_MODIFY_ERROR", stock_symbol, f"Error: {str(e)}")
             return False
     
     def check_order_status(self, stock_symbol):
@@ -171,11 +192,14 @@ class TradeMonitor:
                 sl_status = latest_sl_status.get("status")
                 
                 if sl_status == "COMPLETE":
-                    logger.info(f"🛑 Stop-loss executed for {stock_symbol} at {latest_sl_status.get('average_price')}")
+                    execution_price = latest_sl_status.get('average_price')
+                    logger.info(f"🛑 Stop-loss executed for {stock_symbol} at {execution_price}")
+                    log_trade_activity("STOPLOSS_EXECUTED", stock_symbol, f"Price: {execution_price}")
                     self.remove_trade(stock_symbol)
                     return True
                 elif sl_status == "CANCELLED":
                     logger.info(f"❌ Stop-loss order cancelled for {stock_symbol}")
+                    log_trade_activity("STOPLOSS_CANCELLED", stock_symbol, "Order cancelled")
                     # Don't remove trade if SL was cancelled (might be modified)
                     return False
             
@@ -190,6 +214,8 @@ class TradeMonitor:
         """Remove a trade from monitoring"""
         try:
             if stock_symbol in self.trades:
+                trade = self.trades[stock_symbol]
+                
                 # Remove from trades dictionary
                 del self.trades[stock_symbol]
                 
@@ -199,14 +225,15 @@ class TradeMonitor:
                 # Unsubscribe from instrument if websocket is connected
                 if self.kws and self.is_connected:
                     try:
-                        trade = self.trades.get(stock_symbol, {})
                         if trade.get("instrument_token"):
                             self.kws.unsubscribe([int(trade["instrument_token"])])
                             logger.info(f"Unsubscribed from {stock_symbol}")
+                            log_trade_activity("UNSUBSCRIBED", stock_symbol, "Trade completed")
                     except Exception as e:
                         logger.error(f"Error unsubscribing from {stock_symbol}: {e}")
                 
                 logger.info(f"✅ Removed {stock_symbol} from monitoring")
+                log_trade_activity("TRADE_REMOVED", stock_symbol, "Stop-loss executed")
                 return True
             else:
                 logger.warning(f"Trade {stock_symbol} not found in monitoring list")
@@ -231,6 +258,7 @@ class TradeMonitor:
                 
             if trades_to_remove:
                 logger.info(f"Removed {len(trades_to_remove)} completed trades: {trades_to_remove}")
+                log_trade_activity("BATCH_TRADE_REMOVAL", ", ".join(trades_to_remove), f"Count: {len(trades_to_remove)}")
                 
         except Exception as e:
             logger.error(f"Error checking trades status: {e}")
@@ -259,6 +287,7 @@ class TradeMonitor:
                     if self.modify_stop_loss(stock_symbol, new_sl):
                         self.trades[stock_symbol][hit_key] = True
                         logger.info(f"🎯 {i}x profit target hit for {stock_symbol}, SL moved to {new_sl}")
+                        log_trade_activity("PROFIT_TARGET_HIT", stock_symbol, f"{i}x target hit, SL moved to {new_sl}")
                     break
                     
         else:  # sell trades
@@ -281,6 +310,7 @@ class TradeMonitor:
                     if self.modify_stop_loss(stock_symbol, new_sl):
                         self.trades[stock_symbol][hit_key] = True
                         logger.info(f"🎯 {i}x profit target hit for {stock_symbol}, SL moved to {new_sl}")
+                        log_trade_activity("PROFIT_TARGET_HIT", stock_symbol, f"{i}x target hit, SL moved to {new_sl}")
                     break
     
     def on_ticks(self, ws, ticks):

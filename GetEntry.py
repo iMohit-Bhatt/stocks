@@ -4,10 +4,40 @@ from dotenv import load_dotenv
 import pandas as pd
 import json, os, time
 from pytz import timezone
+import logging
 
 tz = timezone("Asia/Kolkata")
 
+# Setup logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler('trading_logs.log'),
+        logging.StreamHandler()
+    ]
+)
+logger = logging.getLogger(__name__)
+
 load_dotenv()
+
+def log_trade_activity(action, stock_symbol, details=None):
+    """Log all trade activities"""
+    timestamp = datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S")
+    log_message = f"[{timestamp}] {action}: {stock_symbol}"
+    if details:
+        log_message += f" - {details}"
+    logger.info(log_message)
+
+def is_market_time_allowed():
+    """Check if current time is before 2 PM for new trades"""
+    now = datetime.now(tz)
+    cutoff_time = now.replace(hour=14, minute=0, second=0, microsecond=0)
+    
+    if now >= cutoff_time:
+        logger.warning(f"⏰ Trade cutoff time reached (2 PM). Current time: {now.strftime('%H:%M:%S')}")
+        return False
+    return True
 
 def remove_stock_from_shortlist(stock_symbol: str):
     """Remove a stock from ShortListedStocks.json after successful trade"""
@@ -20,17 +50,17 @@ def remove_stock_from_shortlist(stock_symbol: str):
             for category in ["best_buy", "buy", "best_sell", "sell"]:
                 if stock_symbol in shortlisted.get(category, []):
                     shortlisted[category].remove(stock_symbol)
-                    print(f"Removed {stock_symbol} from {category} category")
+                    log_trade_activity("REMOVED_FROM_SHORTLIST", stock_symbol, f"Category: {category}")
             
             # Save the updated data back to file
             with open("ShortListedStocks.json", "w") as f:
                 json.dump(shortlisted, f, indent=4)
             
-            print(f"Successfully removed {stock_symbol} from ShortListedStocks.json")
+            logger.info(f"Successfully removed {stock_symbol} from ShortListedStocks.json")
         else:
-            print("ShortListedStocks.json not found")
+            logger.warning("ShortListedStocks.json not found")
     except Exception as e:
-        print(f"Error removing {stock_symbol} from shortlist: {e}")
+        logger.error(f"Error removing {stock_symbol} from shortlist: {e}")
 
 def get_kite_session():
     # Initialize Kite
@@ -49,17 +79,18 @@ def get_kite_session():
                         token_date = datetime.fromisoformat(token_data["date"])
                         if token_date.date() == datetime.now().date():
                             kite.set_access_token(token_data["access_token"])
-                            print("Using existing Kite session")
+                            logger.info("Using existing Kite session")
                             return kite
                     # If it's the old format without date, treat it as expired
                     else:
-                        print("Found old token format, creating new session")
+                        logger.info("Found old token format, creating new session")
                 else:
-                    print("Invalid token format, creating new session")
+                    logger.info("Invalid token format, creating new session")
         except Exception as e:
-            print(f"Error reading token file: {e}, creating new session")
+            logger.error(f"Error reading token file: {e}, creating new session")
     
     # If no valid token exists, create new session
+    logger.info("Creating new Kite session...")
     print(kite.login_url())
     print("Open the link in the browser and get the request token from the redirected url")
     token = input("Enter the request token: ")
@@ -74,7 +105,7 @@ def get_kite_session():
         json.dump(token_data, f)
     
     kite.set_access_token(data["access_token"])
-    print("New Kite Session Created")
+    logger.info("New Kite Session Created")
     return kite
 
 # Get Kite session
@@ -89,7 +120,7 @@ def load_existing_trades():
         else:
             return {}
     except Exception as e:
-        print(f"Error loading trades: {e}")
+        logger.error(f"Error loading trades: {e}")
         return {}
 
 def save_trades_to_file():
@@ -97,14 +128,14 @@ def save_trades_to_file():
     try:
         with open("trades.json", "w") as f:
             json.dump(trades, f, indent=4)
-        print("✅ Trades saved to trades.json")
+        logger.info("✅ Trades saved to trades.json")
     except Exception as e:
-        print(f"❌ Error saving trades: {e}")
+        logger.error(f"❌ Error saving trades: {e}")
 
 # Load existing trades at startup
 trades = load_existing_trades()
 trade_count = len(trades)
-print(f"Loaded {trade_count} existing trades from trades.json")
+logger.info(f"Loaded {trade_count} existing trades from trades.json")
 
 # Function to refresh kite session if needed
 def refresh_kite_session():
@@ -112,12 +143,12 @@ def refresh_kite_session():
     try:
         # Test if current session is still valid by making a simple API call
         kite.instruments("NSE")
-        print("✅ Kite session is still valid")
+        logger.info("✅ Kite session is still valid")
     except Exception as e:
-        print(f"❌ Kite session expired: {e}")
-        print("🔄 Refreshing Kite session...")
+        logger.error(f"❌ Kite session expired: {e}")
+        logger.info("🔄 Refreshing Kite session...")
         kite = get_kite_session()
-        print("✅ Kite session refreshed successfully")
+        logger.info("✅ Kite session refreshed successfully")
 
 #calculate the trade quantity:
 def trade_quantity(current_price, stop_loss, trade_type):
@@ -128,29 +159,39 @@ def trade_quantity(current_price, stop_loss, trade_type):
         loss = stop_loss - current_price
     
     if loss > max_loss:
-        print(f"Can't take trade, loss is more then {max_loss}")
+        logger.warning(f"Can't take trade, loss is more then {max_loss}")
         return 0
     else:
         quantity = int(max_loss / loss)
-        print(f"Trade quantity: {quantity}")
+        logger.info(f"Trade quantity calculated: {quantity}")
         return quantity
 
 def place_trade(stock_symbol: str, side: str, at_price: float, stop_loss: float, quantity: int):
     global trade_count, trades
-    print(f"Current trade count: {trade_count}")
+    
+    # Check if it's before 2 PM
+    if not is_market_time_allowed():
+        log_trade_activity("TRADE_REJECTED", stock_symbol, "After 2 PM cutoff time")
+        return "Trade rejected - after 2 PM cutoff time"
+    
+    logger.info(f"Current trade count: {trade_count}")
     
     if trade_count >= 5:
-        print("We have enough trades for today!!!! ")
+        logger.warning("We have enough trades for today!!!! ")
+        log_trade_activity("TRADE_REJECTED", stock_symbol, "Maximum 5 trades reached")
         return "We have enough trades for today!!!!"
     
     # Check if this stock is already being traded
     if stock_symbol in trades:
-        print(f"⚠️ {stock_symbol} is already being traded. Skipping...")
+        logger.warning(f"⚠️ {stock_symbol} is already being traded. Skipping...")
+        log_trade_activity("TRADE_REJECTED", stock_symbol, "Already in trades")
         return f"Stock {stock_symbol} already in trades"
     
     instruments = kite.instruments("NSE")
     token = next((i["instrument_token"] for i in instruments if i["tradingsymbol"] == stock_symbol), None)
     if not token:
+        logger.error(f"Symbol {stock_symbol} not found in NSE instruments.")
+        log_trade_activity("TRADE_REJECTED", stock_symbol, "Symbol not found")
         raise ValueError(f"Symbol {stock_symbol} not found in NSE instruments.")
 
     transaction_type = kite.TRANSACTION_TYPE_BUY if side.lower() == "buy" else kite.TRANSACTION_TYPE_SELL
@@ -167,7 +208,8 @@ def place_trade(stock_symbol: str, side: str, at_price: float, stop_loss: float,
             price=at_price,
             validity=kite.VALIDITY_DAY
         )
-        print("✅ Entry order placed:", order_id)
+        logger.info(f"✅ Entry order placed: {order_id}")
+        log_trade_activity("ENTRY_ORDER_PLACED", stock_symbol, f"Order ID: {order_id}, Price: {at_price}, Qty: {quantity}")
 
         # 🔄 OPTIONAL: Wait till entry order is filled (poll order status here)
         # Simplified: Just placing SL immediately assuming fill (can be improved)
@@ -187,7 +229,8 @@ def place_trade(stock_symbol: str, side: str, at_price: float, stop_loss: float,
             trigger_price=stop_loss,   # Triggers this stop loss
             validity=kite.VALIDITY_DAY
         )
-        print("✅ Stop Loss order placed:", sl_order_id)
+        logger.info(f"✅ Stop Loss order placed: {sl_order_id}")
+        log_trade_activity("STOPLOSS_ORDER_PLACED", stock_symbol, f"Order ID: {sl_order_id}, Price: {stop_loss}")
 
         trade_count += 1
         
@@ -225,11 +268,16 @@ def place_trade(stock_symbol: str, side: str, at_price: float, stop_loss: float,
         # Save trades to file
         save_trades_to_file()
         
+        # Log trade details
+        log_trade_activity("TRADE_PLACED", stock_symbol, 
+                          f"Type: {side.upper()}, Entry: {at_price}, SL: {stop_loss}, Qty: {quantity}")
+        
         remove_stock_from_shortlist(stock_symbol)
         return order_id
 
     except Exception as e:
-        print(f"❌ Error placing order for {stock_symbol}: {e}")
+        logger.error(f"❌ Error placing order for {stock_symbol}: {e}")
+        log_trade_activity("TRADE_ERROR", stock_symbol, f"Error: {str(e)}")
         return None
 
 def job():
