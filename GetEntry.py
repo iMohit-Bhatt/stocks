@@ -121,7 +121,7 @@ def refresh_kite_session():
 
 #calculate the trade quantity:
 def trade_quantity(current_price, stop_loss, trade_type):
-    max_loss = 400
+    max_loss = 100
     if trade_type == "buy":
         loss = current_price - stop_loss
     else:
@@ -364,7 +364,7 @@ def job():
                     print(f"🟢 Best Buy entry signal found in {symbol}")
                     quantity = trade_quantity(current_price=float(row["close"])+1, stop_loss=float(row["open"])-1, trade_type="buy")
                     if quantity > 0:
-                        var = place_trade(symbol, "buy", at_price=float(row["close"])+1, stop_loss=float(row["open"])-1, quantity=1)
+                        var = place_trade(symbol, "buy", at_price=float(row["close"])+1, stop_loss=float(row["open"])-1, quantity=quantity)
                         print("I am here")
                         print(var)
                     else:
@@ -374,7 +374,7 @@ def job():
                     print(f"🔻 Best Sell entry signal found in {symbol}")
                     quantity = trade_quantity(current_price=float(row["close"])-1, stop_loss=float(row["open"])+1, trade_type="sell")
                     if quantity > 0:
-                        place_trade(symbol, "sell", at_price=float(row["close"])-1, stop_loss=float(row["open"])+1, quantity=1)
+                        place_trade(symbol, "sell", at_price=float(row["close"])-1, stop_loss=float(row["open"])+1, quantity=quantity)
                     else:
                         print(f"Skipping trade for {symbol} - invalid quantity")
 
@@ -382,7 +382,7 @@ def job():
                     print(f"🟢 Buy entry signal found in {symbol}")
                     quantity = trade_quantity(current_price=float(row["close"])+1, stop_loss=float(row["open"])-1, trade_type="buy")
                     if quantity > 0:
-                        place_trade(symbol, "buy", at_price=float(row["close"])+1, stop_loss=float(row["open"])-1, quantity=1)
+                        place_trade(symbol, "buy", at_price=float(row["close"])+1, stop_loss=float(row["open"])-1, quantity=quantity)
                     else:
                         print(f"Skipping trade for {symbol} - invalid quantity")
 
@@ -390,7 +390,7 @@ def job():
                     print(f"🔻 Sell entry signal found in {symbol}")
                     quantity = trade_quantity(current_price=float(row["close"])-1, stop_loss=float(row["open"])+1, trade_type="sell")
                     if quantity > 0:
-                        place_trade(symbol, "sell", at_price=float(row["close"])-1, stop_loss=float(row["open"])+1, quantity=1)
+                        place_trade(symbol, "sell", at_price=float(row["close"])-1, stop_loss=float(row["open"])+1, quantity=quantity)
                     else:
                         print(f"Skipping trade for {symbol} - invalid quantity")
             else:
