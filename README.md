@@ -73,3 +73,13 @@ Contributions are welcome! Feel free to fork the repo, make changes, and submit 
 ## License
 
 This project is licensed under the MIT License.
+
+
+## LOGS
+
+```bash
+python view_logs.py trades     # All trade placements
+python view_logs.py targets    # Profit target hits
+python view_logs.py stoploss   # Stop-loss executions
+python view_logs.py rejected   # Rejected trades
+```

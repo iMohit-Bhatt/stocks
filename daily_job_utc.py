@@ -5,6 +5,13 @@ from GetEntry import job as get_entry
 import time
 import traceback
 from pytz import timezone, utc
+import json
+import os
+from kiteconnect import KiteConnect
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
 
 # Use UTC for calculations, then convert to IST for display
 utc_tz = utc
@@ -17,6 +24,185 @@ def get_ist_time():
     utc_now = datetime.now(utc_tz)
     ist_now = utc_now.astimezone(ist_tz)
     return ist_now
+
+def load_kite_session():
+    """
+    Load Kite session from token file
+    """
+    try:
+        with open("kite_token.json", "r") as f:
+            token_data = json.load(f)
+        
+        kite = KiteConnect(api_key=os.getenv("API_KEY"))
+        kite.set_access_token(token_data["access_token"])
+        return kite
+    except Exception as e:
+        print(f"❌ Error loading Kite session: {e}")
+        return None
+
+def exit_all_positions():
+    """
+    Exit all open positions at market price
+    """
+    print("🔄 Exiting all open positions...")
+    
+    kite = load_kite_session()
+    if not kite:
+        print("❌ Could not load Kite session")
+        return False
+    
+    try:
+        # Get current positions
+        positions = kite.positions()
+        
+        if not positions or not positions.get("net"):
+            print("✅ No open positions found")
+            return True
+        
+        net_positions = positions["net"]
+        exit_orders = []
+        
+        for position in net_positions:
+            if position["quantity"] != 0:  # Only positions with quantity
+                symbol = position["tradingsymbol"]
+                quantity = abs(position["quantity"])
+                side = "SELL" if position["quantity"] > 0 else "BUY"
+                
+                print(f"📊 Exiting {symbol}: {quantity} shares ({side})")
+                
+                try:
+                    # Place market order to exit position
+                    order_id = kite.place_order(
+                        variety=kite.VARIETY_REGULAR,
+                        exchange=kite.EXCHANGE_NSE,
+                        tradingsymbol=symbol,
+                        transaction_type=side,
+                        quantity=quantity,
+                        product=kite.PRODUCT_MIS,
+                        order_type=kite.ORDER_TYPE_MARKET
+                    )
+                    
+                    exit_orders.append({
+                        "symbol": symbol,
+                        "quantity": quantity,
+                        "side": side,
+                        "order_id": order_id
+                    })
+                    
+                    print(f"✅ Exit order placed for {symbol}: Order ID {order_id}")
+                    
+                except Exception as e:
+                    print(f"❌ Error exiting {symbol}: {e}")
+        
+        print(f"📋 Total exit orders placed: {len(exit_orders)}")
+        return True
+        
+    except Exception as e:
+        print(f"❌ Error getting positions: {e}")
+        return False
+
+def cancel_all_orders():
+    """
+    Cancel all pending orders (including stop-loss orders)
+    """
+    print("🔄 Cancelling all pending orders...")
+    
+    kite = load_kite_session()
+    if not kite:
+        print("❌ Could not load Kite session")
+        return False
+    
+    try:
+        # Get all orders
+        orders = kite.orders()
+        
+        if not orders:
+            print("✅ No pending orders found")
+            return True
+        
+        cancelled_count = 0
+        
+        for order in orders:
+            # Cancel only pending orders (not completed/cancelled)
+            if order["status"] in ["PENDING", "TRANSIT"]:
+                symbol = order["tradingsymbol"]
+                order_id = order["order_id"]
+                
+                print(f"📊 Cancelling order for {symbol}: Order ID {order_id}")
+                
+                try:
+                    kite.cancel_order(
+                        variety=kite.VARIETY_REGULAR,
+                        order_id=order_id
+                    )
+                    
+                    cancelled_count += 1
+                    print(f"✅ Order cancelled for {symbol}")
+                    
+                except Exception as e:
+                    print(f"❌ Error cancelling order for {symbol}: {e}")
+        
+        print(f"📋 Total orders cancelled: {cancelled_count}")
+        return True
+        
+    except Exception as e:
+        print(f"❌ Error getting orders: {e}")
+        return False
+
+def cleanup_trades_file():
+    """
+    Clean up trades.json file after market close
+    """
+    print("🧹 Cleaning up trades file...")
+    
+    try:
+        if os.path.exists("trades.json"):
+            # Backup current trades
+            backup_file = f"trades_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+            with open("trades.json", "r") as f:
+                trades_data = json.load(f)
+            
+            with open(backup_file, "w") as f:
+                json.dump(trades_data, f, indent=4)
+            
+            print(f"✅ Trades backed up to {backup_file}")
+            
+            # Clear trades.json for next day
+            with open("trades.json", "w") as f:
+                json.dump({}, f)
+            
+            print("✅ Trades file cleared for next day")
+        else:
+            print("✅ No trades file found")
+            
+    except Exception as e:
+        print(f"❌ Error cleaning up trades file: {e}")
+
+def market_close_cleanup():
+    """
+    Perform market close cleanup at 3:14 PM
+    """
+    print("🏁 MARKET CLOSE CLEANUP")
+    print("=" * 50)
+    
+    ist_now = get_ist_time()
+    print(f"⏰ Current time (IST): {ist_now.strftime('%Y-%m-%d %H:%M:%S')}")
+    
+    # Exit all positions
+    exit_success = exit_all_positions()
+    
+    # Cancel all orders
+    cancel_success = cancel_all_orders()
+    
+    # Clean up trades file
+    cleanup_trades_file()
+    
+    if exit_success and cancel_success:
+        print("✅ Market close cleanup completed successfully")
+    else:
+        print("⚠️ Some cleanup operations failed")
+    
+    print("=" * 50)
 
 def wait_until_target_time(target_hour=9, target_minute=45):
     """
@@ -61,15 +247,29 @@ def wait_until_target_time(target_hour=9, target_minute=45):
 
 def is_before_cutoff_time():
     """
-    Check if current time is before 2 PM IST cutoff
+    Check if current time is before 3:14 PM IST cutoff
     Uses UTC for calculations
     """
     utc_now = datetime.now(utc_tz)
     ist_now = utc_now.astimezone(ist_tz)
-    ist_cutoff = ist_now.replace(hour=14, minute=0, second=0, microsecond=0)
+    ist_cutoff = ist_now.replace(hour=15, minute=14, second=0, microsecond=0)
     utc_cutoff = ist_cutoff.astimezone(utc_tz)
     
     return utc_now < utc_cutoff
+
+def is_market_close_time():
+    """
+    Check if current time is exactly 3:14 PM IST
+    Uses UTC for calculations
+    """
+    utc_now = datetime.now(utc_tz)
+    ist_now = utc_now.astimezone(ist_tz)
+    ist_close = ist_now.replace(hour=15, minute=14, second=0, microsecond=0)
+    utc_close = ist_close.astimezone(utc_tz)
+    
+    # Check if we're within 1 minute of 3:14 PM
+    time_diff = abs((utc_now - utc_close).total_seconds())
+    return time_diff <= 60
 
 def get_next_run_time():
     """
@@ -151,11 +351,12 @@ def job():
 
 def run_daily_job():
     """
-    Run the daily job at exactly 9:45 AM IST, then every 15 minutes until 2 PM IST
+    Run the daily job at exactly 9:45 AM IST, then every 15 minutes until 3:14 PM IST
     Uses UTC for calculations to be timezone-independent
     """
     print("🚀 Starting Auto-Trader daily job (UTC-based)...")
-    print("⏰ Will run at exactly 9:45 AM IST, then every 15 minutes until 2 PM IST")
+    print("⏰ Will run at exactly 9:45 AM IST, then every 15 minutes until 3:14 PM IST")
+    print("🏁 Will exit all positions and cancel orders at 3:14 PM IST")
     print("🌍 Uses UTC for calculations - independent of machine timezone")
     print("=" * 50)
     
@@ -168,8 +369,15 @@ def run_daily_job():
             if not is_before_cutoff_time():
                 ist_now = get_ist_time()
                 print(f"\n⏰ Current time (IST): {ist_now.strftime('%Y-%m-%d %H:%M:%S')}")
-                print("🛑 Reached 2 PM IST cutoff time. Stopping daily job.")
+                print("🛑 Reached 3:14 PM IST cutoff time. Stopping daily job.")
                 print("💡 The job will resume tomorrow at 9:45 AM IST")
+                break
+            
+            # Check if it's market close time (3:14 PM)
+            if is_market_close_time():
+                print(f"\n🏁 Market close time reached!")
+                market_close_cleanup()
+                print("🛑 Daily job completed. Will resume tomorrow at 9:45 AM IST")
                 break
             
             # Run the job
@@ -177,7 +385,7 @@ def run_daily_job():
             
             # Check if we're still before cutoff time
             if not is_before_cutoff_time():
-                print("🛑 Reached 2 PM IST cutoff time. Stopping daily job.")
+                print("🛑 Reached 3:14 PM IST cutoff time. Stopping daily job.")
                 break
             
             print(f"⏳ Job completed. Waiting for next 15-minute interval...")
