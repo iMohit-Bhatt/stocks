@@ -2,3 +2,5 @@ venv
 stock_hourly_data.xlsx
 StocksData
 ShortListedStocks.json
+.DS_Store
+.env

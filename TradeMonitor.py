@@ -1,0 +1,388 @@
+from kiteconnect import KiteConnect, KiteTicker
+from datetime import datetime, timedelta
+from dotenv import load_dotenv
+import pandas as pd
+import json, os, time, threading
+from pytz import timezone
+import logging
+
+tz = timezone("Asia/Kolkata")
+load_dotenv()
+
+# Setup logging
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+class TradeMonitor:
+    def __init__(self):
+        self.kite = self.get_kite_session()
+        self.trades = {}
+        self.kws = None
+        self.is_connected = False
+        self.load_trades()
+        
+    def get_kite_session(self):
+        """Get or create Kite session"""
+        kite = KiteConnect(api_key=os.getenv("API_KEY"))
+        
+        token_file = "kite_token.json"
+        if os.path.exists(token_file):
+            try:
+                with open(token_file, "r") as f:
+                    token_data = json.load(f)
+                    if isinstance(token_data, dict) and "access_token" in token_data:
+                        if "date" in token_data:
+                            token_date = datetime.fromisoformat(token_data["date"])
+                            if token_date.date() == datetime.now().date():
+                                kite.set_access_token(token_data["access_token"])
+                                logger.info("Using existing Kite session")
+                                return kite
+            except Exception as e:
+                logger.error(f"Error reading token file: {e}")
+        
+        logger.error("No valid session found. Please run GetEntry.py first to create a session.")
+        return None
+    
+    def load_trades(self):
+        """Load trades from trades.json"""
+        try:
+            if os.path.exists("trades.json"):
+                with open("trades.json", "r") as f:
+                    new_trades = json.load(f)
+                
+                # Check if there are new trades
+                if len(new_trades) > len(self.trades):
+                    logger.info(f"Found {len(new_trades)} trades (was {len(self.trades)})")
+                    # Get new trades
+                    new_symbols = set(new_trades.keys()) - set(self.trades.keys())
+                    if new_symbols:
+                        logger.info(f"New trades detected: {new_symbols}")
+                        # Subscribe to new instruments
+                        if self.kws and self.is_connected:
+                            new_tokens = [int(new_trades[symbol]["instrument_token"]) for symbol in new_symbols]
+                            self.kws.subscribe(new_tokens)
+                            self.kws.set_mode(self.kws.MODE_QUOTE, new_tokens)
+                            logger.info(f"Subscribed to new instruments: {new_tokens}")
+                
+                self.trades = new_trades
+                logger.info(f"Loaded {len(self.trades)} trades from trades.json")
+            else:
+                logger.warning("trades.json not found")
+                self.trades = {}
+        except Exception as e:
+            logger.error(f"Error loading trades: {e}")
+            self.trades = {}
+    
+    def reload_trades(self):
+        """Reload trades from file to check for new trades"""
+        try:
+            if os.path.exists("trades.json"):
+                with open("trades.json", "r") as f:
+                    new_trades = json.load(f)
+                
+                # Check if there are new trades
+                if len(new_trades) > len(self.trades):
+                    logger.info(f"New trades detected! Reloading...")
+                    old_trades = self.trades.copy()
+                    self.trades = new_trades
+                    
+                    # Find new trades
+                    new_symbols = set(new_trades.keys()) - set(old_trades.keys())
+                    if new_symbols and self.kws and self.is_connected:
+                        new_tokens = [int(new_trades[symbol]["instrument_token"]) for symbol in new_symbols]
+                        self.kws.subscribe(new_tokens)
+                        self.kws.set_mode(self.kws.MODE_QUOTE, new_tokens)
+                        logger.info(f"✅ Subscribed to new instruments: {new_symbols}")
+                        
+        except Exception as e:
+            logger.error(f"Error reloading trades: {e}")
+    
+    def save_trades(self):
+        """Save trades to trades.json"""
+        try:
+            with open("trades.json", "w") as f:
+                json.dump(self.trades, f, indent=4)
+            logger.info("Trades saved to trades.json")
+        except Exception as e:
+            logger.error(f"Error saving trades: {e}")
+    
+    def get_live_price(self, instrument_token):
+        """Get live price for an instrument"""
+        try:
+            quote = self.kite.quote(f"NSE:{instrument_token}")
+            return quote[f"NSE:{instrument_token}"]["last_price"]
+        except Exception as e:
+            logger.error(f"Error getting live price: {e}")
+            return None
+    
+    def modify_stop_loss(self, stock_symbol, new_stop_loss):
+        """Modify stop loss order for a trade"""
+        try:
+            trade = self.trades[stock_symbol]
+            
+            # Cancel existing stop loss order
+            self.kite.cancel_order(
+                variety=self.kite.VARIETY_REGULAR,
+                order_id=trade["sl_order_id"]
+            )
+            logger.info(f"Cancelled existing SL order for {stock_symbol}")
+            
+            # Place new stop loss order
+            sl_transaction_type = (self.kite.TRANSACTION_TYPE_SELL 
+                                 if trade["trade_type"].lower() == "buy" 
+                                 else self.kite.TRANSACTION_TYPE_BUY)
+            
+            new_sl_order_id = self.kite.place_order(
+                variety=self.kite.VARIETY_REGULAR,
+                exchange=self.kite.EXCHANGE_NSE,
+                tradingsymbol=stock_symbol,
+                transaction_type=sl_transaction_type,
+                quantity=trade["quantity"],
+                product=self.kite.PRODUCT_MIS,
+                order_type=self.kite.ORDER_TYPE_SL,
+                price=new_stop_loss,
+                trigger_price=new_stop_loss,
+                validity=self.kite.VALIDITY_DAY
+            )
+            
+            # Update trade data
+            self.trades[stock_symbol]["sl_order_id"] = new_sl_order_id
+            self.trades[stock_symbol]["stop_loss"] = new_stop_loss
+            self.save_trades()
+            
+            logger.info(f"✅ Modified SL for {stock_symbol}: {new_stop_loss}")
+            return True
+            
+        except Exception as e:
+            logger.error(f"❌ Error modifying SL for {stock_symbol}: {e}")
+            return False
+    
+    def check_order_status(self, stock_symbol):
+        """Check if stop-loss order has been executed and remove trade if so"""
+        try:
+            trade = self.trades[stock_symbol]
+            
+            # Check stop-loss order status only
+            sl_order_status = self.kite.order_history(trade["sl_order_id"])
+            
+            # Check if stop-loss was executed
+            if sl_order_status:
+                latest_sl_status = sl_order_status[-1]
+                sl_status = latest_sl_status.get("status")
+                
+                if sl_status == "COMPLETE":
+                    logger.info(f"🛑 Stop-loss executed for {stock_symbol} at {latest_sl_status.get('average_price')}")
+                    self.remove_trade(stock_symbol)
+                    return True
+                elif sl_status == "CANCELLED":
+                    logger.info(f"❌ Stop-loss order cancelled for {stock_symbol}")
+                    # Don't remove trade if SL was cancelled (might be modified)
+                    return False
+            
+            # Stop-loss order still pending
+            return False
+                    
+        except Exception as e:
+            logger.error(f"Error checking order status for {stock_symbol}: {e}")
+            return False
+    
+    def remove_trade(self, stock_symbol):
+        """Remove a trade from monitoring"""
+        try:
+            if stock_symbol in self.trades:
+                # Remove from trades dictionary
+                del self.trades[stock_symbol]
+                
+                # Save updated trades to file
+                self.save_trades()
+                
+                # Unsubscribe from instrument if websocket is connected
+                if self.kws and self.is_connected:
+                    try:
+                        trade = self.trades.get(stock_symbol, {})
+                        if trade.get("instrument_token"):
+                            self.kws.unsubscribe([int(trade["instrument_token"])])
+                            logger.info(f"Unsubscribed from {stock_symbol}")
+                    except Exception as e:
+                        logger.error(f"Error unsubscribing from {stock_symbol}: {e}")
+                
+                logger.info(f"✅ Removed {stock_symbol} from monitoring")
+                return True
+            else:
+                logger.warning(f"Trade {stock_symbol} not found in monitoring list")
+                return False
+                
+        except Exception as e:
+            logger.error(f"Error removing trade {stock_symbol}: {e}")
+            return False
+    
+    def check_all_trades_status(self):
+        """Check status of all trades and remove completed ones"""
+        try:
+            trades_to_remove = []
+            
+            for stock_symbol in list(self.trades.keys()):
+                if self.check_order_status(stock_symbol):
+                    trades_to_remove.append(stock_symbol)
+            
+            # Remove completed trades
+            for stock_symbol in trades_to_remove:
+                self.remove_trade(stock_symbol)
+                
+            if trades_to_remove:
+                logger.info(f"Removed {len(trades_to_remove)} completed trades: {trades_to_remove}")
+                
+        except Exception as e:
+            logger.error(f"Error checking trades status: {e}")
+
+    def check_profit_targets(self, stock_symbol, current_price):
+        """Check if profit targets are hit and modify stop loss accordingly"""
+        trade = self.trades[stock_symbol]
+        
+        if trade["trade_type"].lower() == "buy":
+            # For buy trades, check if price hits profit targets (starting from 2x)
+            for i in range(5, 1, -1):  # Check from 5x down to 2x (skip 1x)
+                target_key = f"profit_target_{i}x"
+                hit_key = f"profit_target_{i}x_hit"
+                
+                if current_price >= trade[target_key] and not trade[hit_key]:
+                    # Calculate new stop loss based on target hit
+                    if i == 5:  # 5x target - move SL to 4x target level
+                        new_sl = trade["profit_target_4x"]
+                    elif i == 4:  # 4x target - move SL to 3x target level
+                        new_sl = trade["profit_target_3x"]
+                    elif i == 3:  # 3x target - move SL to 2x target level
+                        new_sl = trade["profit_target_2x"]
+                    elif i == 2:  # 2x target - move SL to entry price (breakeven)
+                        new_sl = trade["at_price"]
+                    
+                    if self.modify_stop_loss(stock_symbol, new_sl):
+                        self.trades[stock_symbol][hit_key] = True
+                        logger.info(f"🎯 {i}x profit target hit for {stock_symbol}, SL moved to {new_sl}")
+                    break
+                    
+        else:  # sell trades
+            # For sell trades, check if price hits profit targets (price goes down, starting from 2x)
+            for i in range(5, 1, -1):  # Check from 5x down to 2x (skip 1x)
+                target_key = f"profit_target_{i}x"
+                hit_key = f"profit_target_{i}x_hit"
+                
+                if current_price <= trade[target_key] and not trade[hit_key]:
+                    # Calculate new stop loss based on target hit
+                    if i == 5:  # 5x target - move SL to 4x target level
+                        new_sl = trade["profit_target_4x"]
+                    elif i == 4:  # 4x target - move SL to 3x target level
+                        new_sl = trade["profit_target_3x"]
+                    elif i == 3:  # 3x target - move SL to 2x target level
+                        new_sl = trade["profit_target_2x"]
+                    elif i == 2:  # 2x target - move SL to entry price (breakeven)
+                        new_sl = trade["at_price"]
+                    
+                    if self.modify_stop_loss(stock_symbol, new_sl):
+                        self.trades[stock_symbol][hit_key] = True
+                        logger.info(f"🎯 {i}x profit target hit for {stock_symbol}, SL moved to {new_sl}")
+                    break
+    
+    def on_ticks(self, ws, ticks):
+        """Handle incoming ticks"""
+        try:
+            for tick in ticks:
+                instrument_token = tick.get("instrument_token")
+                current_price = tick.get("last_price")
+                
+                if instrument_token and current_price:
+                    # Check if this instrument is in our trades
+                    for stock_symbol, trade in self.trades.items():
+                        if str(trade["instrument_token"]) == str(instrument_token):
+                            logger.info(f"📊 {stock_symbol}: ₹{current_price}")
+                            self.check_profit_targets(stock_symbol, current_price)
+                            break
+                            
+        except Exception as e:
+            logger.error(f"Error processing ticks: {e}")
+    
+    def on_connect(self, ws, response):
+        """Handle websocket connect"""
+        logger.info("WebSocket connection opened")
+        self.is_connected = True
+        
+        # Subscribe to instruments
+        if self.trades:
+            instrument_tokens = [int(trade["instrument_token"]) for trade in self.trades.values()]
+            ws.subscribe(instrument_tokens)
+            ws.set_mode(ws.MODE_QUOTE, instrument_tokens)
+            logger.info(f"Subscribed to {len(instrument_tokens)} instruments")
+    
+    def on_close(self, ws, code, reason):
+        """Handle websocket close"""
+        logger.info(f"WebSocket connection closed: {code} - {reason}")
+        self.is_connected = False
+    
+    def on_error(self, ws, code, reason):
+        """Handle websocket errors"""
+        logger.error(f"WebSocket error: {code} - {reason}")
+        self.is_connected = False
+    
+    def start_monitoring(self):
+        """Start monitoring trades with websocket"""
+        if not self.trades:
+            logger.warning("No trades to monitor")
+            return
+        
+        if not self.kite:
+            logger.error("No valid Kite session")
+            return
+        
+        try:
+            # Get access token from kite session
+            access_token = self.kite.access_token
+            
+            # Initialize KiteTicker
+            self.kws = KiteTicker(os.getenv("API_KEY"), access_token)
+            
+            # Assign callbacks
+            self.kws.on_ticks = self.on_ticks
+            self.kws.on_connect = self.on_connect
+            self.kws.on_close = self.on_close
+            self.kws.on_error = self.on_error
+            
+            logger.info("Starting trade monitoring...")
+            
+            # Connect to websocket
+            self.kws.connect(threaded=True)
+            
+            # Keep the main thread alive
+            try:
+                last_reload = time.time()
+                last_status_check = time.time()
+                while True:
+                    time.sleep(1)
+                    
+                    # Reload trades every 30 seconds to check for new trades
+                    if time.time() - last_reload > 30:
+                        self.reload_trades()
+                        last_reload = time.time()
+                    
+                    # Check order status every 60 seconds to remove completed trades
+                    if time.time() - last_status_check > 60:
+                        self.check_all_trades_status()
+                        last_status_check = time.time()
+                    
+                    if not self.is_connected:
+                        logger.warning("WebSocket disconnected, attempting to reconnect...")
+                        time.sleep(5)
+            except KeyboardInterrupt:
+                logger.info("Stopping trade monitor...")
+                if self.kws:
+                    self.kws.stop()
+                    
+        except Exception as e:
+            logger.error(f"Error starting websocket: {e}")
+
+def main():
+    """Main function"""
+    monitor = TradeMonitor()
+    monitor.start_monitoring()
+
+if __name__ == "__main__":
+    main() 

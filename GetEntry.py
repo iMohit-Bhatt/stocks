@@ -80,8 +80,31 @@ def get_kite_session():
 # Get Kite session
 kite = get_kite_session()
 
-trade_count = 0
-trades = {}
+def load_existing_trades():
+    """Load existing trades from trades.json"""
+    try:
+        if os.path.exists("trades.json"):
+            with open("trades.json", "r") as f:
+                return json.load(f)
+        else:
+            return {}
+    except Exception as e:
+        print(f"Error loading trades: {e}")
+        return {}
+
+def save_trades_to_file():
+    """Save current trades to trades.json"""
+    try:
+        with open("trades.json", "w") as f:
+            json.dump(trades, f, indent=4)
+        print("✅ Trades saved to trades.json")
+    except Exception as e:
+        print(f"❌ Error saving trades: {e}")
+
+# Load existing trades at startup
+trades = load_existing_trades()
+trade_count = len(trades)
+print(f"Loaded {trade_count} existing trades from trades.json")
 
 # Function to refresh kite session if needed
 def refresh_kite_session():
@@ -112,14 +135,18 @@ def trade_quantity(current_price, stop_loss, trade_type):
         print(f"Trade quantity: {quantity}")
         return quantity
 
-
 def place_trade(stock_symbol: str, side: str, at_price: float, stop_loss: float, quantity: int):
-    global trade_count
+    global trade_count, trades
     print(f"Current trade count: {trade_count}")
     
     if trade_count >= 5:
         print("We have enough trades for today!!!! ")
         return "We have enough trades for today!!!!"
+    
+    # Check if this stock is already being traded
+    if stock_symbol in trades:
+        print(f"⚠️ {stock_symbol} is already being traded. Skipping...")
+        return f"Stock {stock_symbol} already in trades"
     
     instruments = kite.instruments("NSE")
     token = next((i["instrument_token"] for i in instruments if i["tradingsymbol"] == stock_symbol), None)
@@ -163,14 +190,41 @@ def place_trade(stock_symbol: str, side: str, at_price: float, stop_loss: float,
         print("✅ Stop Loss order placed:", sl_order_id)
 
         trade_count += 1
+        
+        # Calculate multiple profit targets (1x, 2x, 3x, 4x, 5x)
+        profit_targets = {}
+        profit_targets_hit = {}
+        
+        if side.lower() == "buy":
+            risk = at_price - stop_loss
+            for i in range(1, 6):  # 1x to 5x
+                target_price = at_price + (risk * i)
+                profit_targets[f"profit_target_{i}x"] = round(target_price, 2)
+                profit_targets_hit[f"profit_target_{i}x_hit"] = False
+        else:  # sell
+            risk = stop_loss - at_price
+            for i in range(1, 6):  # 1x to 5x
+                target_price = at_price - (risk * i)
+                profit_targets[f"profit_target_{i}x"] = round(target_price, 2)
+                profit_targets_hit[f"profit_target_{i}x_hit"] = False
+        
+        # Add new trade to existing trades (not overwrite)
         trades[stock_symbol] = {
             "order_id": order_id,
             "sl_order_id": sl_order_id,
             "quantity": quantity,
             "at_price": at_price,
             "stop_loss": stop_loss,
-            "trade_type": side
+            "trade_type": side,
+            "entry_time": datetime.now(tz).isoformat(),
+            "instrument_token": token,
+            **profit_targets,
+            **profit_targets_hit
         }
+        
+        # Save trades to file
+        save_trades_to_file()
+        
         remove_stock_from_shortlist(stock_symbol)
         return order_id
 
