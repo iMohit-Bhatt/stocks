@@ -43,6 +43,24 @@ This directory contains comprehensive test scripts for the trading system.
 - Demonstrates profit target monitoring
 - Safe testing environment
 
+### 5. `test_telegram_notifications.py` - Telegram Notification Testing
+**Purpose**: Test all Telegram notification types
+**Usage**: `python tests/test_telegram_notifications.py`
+**What it tests**:
+- Telegram connection and credentials
+- New trade notifications
+- Stop-loss hit notifications
+- Profit target notifications (2x, 3x, 4x, 5x)
+- Market close cleanup notifications
+- Error notifications
+- System status notifications
+- Daily summary notifications
+**Features**:
+- Interactive test menu
+- Automatic test suite
+- Real-time notification testing
+- Connection validation
+
 ## Running Tests
 
 ### From Auto-Trader directory:
@@ -58,6 +76,9 @@ python tests/test_setup.py
 
 # Demo mode (safe testing)
 python tests/demo_mode.py
+
+# Telegram notification testing
+python tests/test_telegram_notifications.py
 ```
 
 ### From tests directory:
@@ -75,6 +96,9 @@ python test_setup.py
 
 # Demo mode
 python demo_mode.py
+
+# Telegram notification testing
+python test_telegram_notifications.py
 ```
 
 ## Test Results
@@ -111,6 +135,12 @@ python demo_mode.py
 - Maximum trade limits
 - Error handling
 
+### Telegram Notifications
+- Bot token and chat ID validation
+- Message sending functionality
+- All notification types
+- Connection stability
+
 ## Troubleshooting
 
 ### Common Issues:
@@ -127,6 +157,11 @@ python demo_mode.py
 4. **Import errors**
    - Ensure all required packages are installed
    - Check Python path configuration
+
+5. **Telegram notification issues**
+   - Verify TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in `.env`
+   - Check bot permissions in Telegram group
+   - Test connection with `python tests/test_telegram_notifications.py`
 
 ## Next Steps
 
@@ -145,4 +180,9 @@ After running tests successfully:
 
 3. **Check demo results**:
    - View `demo_logs.log` for demo activities
-   - Check `demo_trades.json` for simulated trades 
+   - Check `demo_trades.json` for simulated trades
+
+4. **Test notifications**:
+   ```bash
+   python tests/test_telegram_notifications.py
+   ``` 

@@ -6,6 +6,13 @@ import json, os, time
 from pytz import timezone
 import logging
 
+# Import Telegram notifications
+from telegram_notifications import (
+    send_trade_notification,
+    send_error_notification,
+    send_system_status
+)
+
 tz = timezone("Asia/Kolkata")
 
 # Setup logging
@@ -272,12 +279,25 @@ def place_trade(stock_symbol: str, side: str, at_price: float, stop_loss: float,
         log_trade_activity("TRADE_PLACED", stock_symbol, 
                           f"Type: {side.upper()}, Entry: {at_price}, SL: {stop_loss}, Qty: {quantity}")
         
+        # Send Telegram notification for new trade
+        try:
+            send_trade_notification(stock_symbol, side, quantity, at_price, stop_loss, order_id)
+        except Exception as e:
+            logger.error(f"Failed to send Telegram notification: {e}")
+        
         remove_stock_from_shortlist(stock_symbol)
         return order_id
 
     except Exception as e:
         logger.error(f"❌ Error placing order for {stock_symbol}: {e}")
         log_trade_activity("TRADE_ERROR", stock_symbol, f"Error: {str(e)}")
+        
+        # Send Telegram error notification
+        try:
+            send_error_notification(str(e), f"Trade placement for {stock_symbol}")
+        except Exception as telegram_error:
+            logger.error(f"Failed to send Telegram error notification: {telegram_error}")
+        
         return None
 
 def job():

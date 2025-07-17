@@ -6,6 +6,14 @@ import json, os, time, threading
 from pytz import timezone
 import logging
 
+# Import Telegram notifications
+from telegram_notifications import (
+    send_stop_loss_notification,
+    send_profit_target_notification,
+    send_error_notification,
+    send_system_status
+)
+
 tz = timezone("Asia/Kolkata")
 load_dotenv()
 
@@ -195,6 +203,27 @@ class TradeMonitor:
                     execution_price = latest_sl_status.get('average_price')
                     logger.info(f"🛑 Stop-loss executed for {stock_symbol} at {execution_price}")
                     log_trade_activity("STOPLOSS_EXECUTED", stock_symbol, f"Price: {execution_price}")
+                    
+                    # Calculate loss amount
+                    entry_price = trade["at_price"]
+                    quantity = trade["quantity"]
+                    if trade["trade_type"].lower() == "buy":
+                        loss_amount = (entry_price - execution_price) * quantity
+                    else:
+                        loss_amount = (execution_price - entry_price) * quantity
+                    
+                    # Send Telegram notification for stop-loss
+                    try:
+                        send_stop_loss_notification(
+                            stock_symbol, 
+                            quantity, 
+                            execution_price, 
+                            loss_amount, 
+                            trade["sl_order_id"]
+                        )
+                    except Exception as e:
+                        logger.error(f"Failed to send Telegram stop-loss notification: {e}")
+                    
                     self.remove_trade(stock_symbol)
                     return True
                 elif sl_status == "CANCELLED":
@@ -288,6 +317,18 @@ class TradeMonitor:
                         self.trades[stock_symbol][hit_key] = True
                         logger.info(f"🎯 {i}x profit target hit for {stock_symbol}, SL moved to {new_sl}")
                         log_trade_activity("PROFIT_TARGET_HIT", stock_symbol, f"{i}x target hit, SL moved to {new_sl}")
+                        
+                        # Send Telegram notification for profit target
+                        try:
+                            send_profit_target_notification(
+                                stock_symbol,
+                                f"{i}x",
+                                trade[target_key],
+                                new_sl,
+                                trade["sl_order_id"]
+                            )
+                        except Exception as e:
+                            logger.error(f"Failed to send Telegram profit target notification: {e}")
                     break
                     
         else:  # sell trades
@@ -311,6 +352,18 @@ class TradeMonitor:
                         self.trades[stock_symbol][hit_key] = True
                         logger.info(f"🎯 {i}x profit target hit for {stock_symbol}, SL moved to {new_sl}")
                         log_trade_activity("PROFIT_TARGET_HIT", stock_symbol, f"{i}x target hit, SL moved to {new_sl}")
+                        
+                        # Send Telegram notification for profit target
+                        try:
+                            send_profit_target_notification(
+                                stock_symbol,
+                                f"{i}x",
+                                trade[target_key],
+                                new_sl,
+                                trade["sl_order_id"]
+                            )
+                        except Exception as e:
+                            logger.error(f"Failed to send Telegram profit target notification: {e}")
                     break
     
     def on_ticks(self, ws, ticks):
