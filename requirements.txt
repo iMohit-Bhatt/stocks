@@ -3,3 +3,5 @@ beautifulsoup4
 openpyxl
 kiteconnect
 python-dotenv
+pytz
+pandas
