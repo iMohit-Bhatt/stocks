@@ -56,6 +56,42 @@ class TelegramNotifier:
             print(f"❌ Error sending Telegram message: {e}")
             return False
     
+    def send_document(self, file_path, caption="", parse_mode="HTML"):
+        """
+        Send document to Telegram
+        """
+        if not self.bot_token or not self.chat_id:
+            print(f"❌ Cannot send Telegram document: {file_path}")
+            return False
+        
+        if not os.path.exists(file_path):
+            print(f"❌ File not found: {file_path}")
+            return False
+        
+        try:
+            url = f"{self.base_url}/sendDocument"
+            
+            with open(file_path, 'rb') as file:
+                files = {'document': file}
+                data = {
+                    'chat_id': self.chat_id,
+                    'caption': caption,
+                    'parse_mode': parse_mode
+                }
+                
+                response = requests.post(url, data=data, files=files)
+            
+            if response.status_code == 200:
+                print(f"✅ Telegram document sent: {file_path}")
+                return True
+            else:
+                print(f"❌ Failed to send Telegram document: {response.text}")
+                return False
+                
+        except Exception as e:
+            print(f"❌ Error sending Telegram document: {e}")
+            return False
+    
     def send_trade_notification(self, symbol, action, quantity, entry_price, stop_loss, order_id):
         """
         Send notification when a new trade is placed
@@ -194,6 +230,26 @@ class TelegramNotifier:
         """
         
         return self.send_message(message.strip())
+    
+    def send_csv_report(self, csv_file_path, title, description):
+        """
+        Send CSV file with trading report
+        """
+        if not os.path.exists(csv_file_path):
+            print(f"❌ CSV file not found: {csv_file_path}")
+            return False
+        
+        caption = f"""
+📊 <b>{title}</b>
+
+📈 <b>Description:</b> {description}
+📅 <b>Generated:</b> {datetime.now(tz).strftime('%Y-%m-%d %H:%M:%S')}
+📁 <b>File:</b> {os.path.basename(csv_file_path)}
+
+💼 <i>Detailed trade analysis report attached</i>
+        """
+        
+        return self.send_document(csv_file_path, caption.strip())
 
 # Global notifier instance
 telegram = TelegramNotifier()
@@ -221,6 +277,10 @@ def send_error_notification(error_message, context=""):
 def send_system_status(status, details=""):
     """Helper function to send system status"""
     return telegram.send_system_status(status, details)
+
+def send_csv_file(csv_file_path, title, description):
+    """Helper function to send CSV file"""
+    return telegram.send_csv_report(csv_file_path, title, description)
 
 def test_telegram_connection():
     """

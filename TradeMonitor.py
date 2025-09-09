@@ -5,13 +5,15 @@ import pandas as pd
 import json, os, time, threading
 from pytz import timezone
 import logging
+import csv
 
 # Import Telegram notifications
 from telegram_notifications import (
     send_stop_loss_notification,
     send_profit_target_notification,
     send_error_notification,
-    send_system_status
+    send_system_status,
+    send_csv_file
 )
 
 tz = timezone("Asia/Kolkata")
@@ -291,6 +293,80 @@ class TradeMonitor:
                 
         except Exception as e:
             logger.error(f"Error checking trades status: {e}")
+    
+    def export_trades_to_csv(self):
+        """Export all trade data to CSV file"""
+        try:
+            timestamp = datetime.now(tz).strftime("%Y%m%d_%H%M%S")
+            csv_filename = f"trades_summary_{timestamp}.csv"
+            
+            # Prepare data for CSV
+            csv_data = []
+            
+            for symbol, trade in self.trades.items():
+                # Get current price if possible
+                current_price = None
+                try:
+                    if self.kite and trade.get("instrument_token"):
+                        current_price = self.get_live_price(trade["instrument_token"])
+                except:
+                    pass
+                
+                # Calculate unrealized P&L
+                unrealized_pnl = 0
+                if current_price and trade.get("at_price") and trade.get("quantity"):
+                    entry_price = trade["at_price"]
+                    quantity = trade["quantity"]
+                    if trade["trade_type"].lower() == "buy":
+                        unrealized_pnl = (current_price - entry_price) * quantity
+                    else:
+                        unrealized_pnl = (entry_price - current_price) * quantity
+                
+                # Check which profit targets were hit
+                targets_hit = []
+                for i in range(1, 6):
+                    if trade.get(f"profit_target_{i}x_hit", False):
+                        targets_hit.append(f"{i}x")
+                
+                row = {
+                    "Symbol": symbol,
+                    "Trade_Type": trade.get("trade_type", "").upper(),
+                    "Entry_Price": trade.get("at_price", 0),
+                    "Current_Price": current_price if current_price else "N/A",
+                    "Stop_Loss": trade.get("stop_loss", 0),
+                    "Quantity": trade.get("quantity", 0),
+                    "Entry_Time": trade.get("entry_time", ""),
+                    "Order_ID": trade.get("order_id", ""),
+                    "SL_Order_ID": trade.get("sl_order_id", ""),
+                    "Unrealized_PnL": round(unrealized_pnl, 2) if unrealized_pnl else 0,
+                    "Targets_Hit": ", ".join(targets_hit) if targets_hit else "None",
+                    "Target_1x": trade.get("profit_target_1x", 0),
+                    "Target_2x": trade.get("profit_target_2x", 0),
+                    "Target_3x": trade.get("profit_target_3x", 0),
+                    "Target_4x": trade.get("profit_target_4x", 0),
+                    "Target_5x": trade.get("profit_target_5x", 0),
+                    "Instrument_Token": trade.get("instrument_token", "")
+                }
+                csv_data.append(row)
+            
+            # Write to CSV file
+            if csv_data:
+                fieldnames = csv_data[0].keys()
+                with open(csv_filename, 'w', newline='', encoding='utf-8') as csvfile:
+                    writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+                    writer.writeheader()
+                    writer.writerows(csv_data)
+                
+                logger.info(f"✅ Trades exported to CSV: {csv_filename}")
+                log_trade_activity("CSV_EXPORT", "ALL_TRADES", f"File: {csv_filename}, Trades: {len(csv_data)}")
+                return csv_filename
+            else:
+                logger.warning("No trades to export")
+                return None
+                
+        except Exception as e:
+            logger.error(f"Error exporting trades to CSV: {e}")
+            return None
 
     def check_profit_targets(self, stock_symbol, current_price):
         """Check if profit targets are hit and modify stop loss accordingly"""
@@ -456,8 +532,39 @@ class TradeMonitor:
                         time.sleep(5)
             except KeyboardInterrupt:
                 logger.info("Stopping trade monitor...")
+                
+                # Export trades to CSV and send via Telegram
+                try:
+                    if self.trades:
+                        logger.info("Exporting trades to CSV before shutdown...")
+                        csv_file = self.export_trades_to_csv()
+                        
+                        if csv_file:
+                            # Send CSV file via Telegram
+                            send_csv_file(
+                                csv_file,
+                                f"📊 Trade Monitor Stopped - Summary Report",
+                                f"Trade monitoring session ended with {len(self.trades)} active positions."
+                            )
+                            logger.info(f"✅ CSV report sent via Telegram: {csv_file}")
+                            log_trade_activity("CSV_SENT_TELEGRAM", "SHUTDOWN", f"File: {csv_file}")
+                        else:
+                            logger.warning("No CSV file generated")
+                    else:
+                        logger.info("No trades to export")
+                        # Still send notification about shutdown
+                        from telegram_notifications import send_system_status
+                        send_system_status("OFFLINE", "Trade Monitor stopped - No active trades")
+                        
+                except Exception as e:
+                    logger.error(f"Error during shutdown CSV export: {e}")
+                    log_trade_activity("CSV_EXPORT_ERROR", "SHUTDOWN", f"Error: {str(e)}")
+                
+                # Stop websocket connection
                 if self.kws:
                     self.kws.stop()
+                    
+                logger.info("Trade monitor stopped successfully")
                     
         except Exception as e:
             logger.error(f"Error starting websocket: {e}")
