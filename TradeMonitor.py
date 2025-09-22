@@ -50,6 +50,9 @@ class TradeMonitor:
         """Get or create Kite session"""
         kite = KiteConnect(api_key=os.getenv("API_KEY"))
         
+        # Configure longer timeout for better reliability
+        kite.reqsession.timeout = 30  # 30 seconds timeout
+        
         token_file = "kite_token.json"
         if os.path.exists(token_file):
             try:
@@ -471,6 +474,8 @@ class TradeMonitor:
             ws.subscribe(instrument_tokens)
             ws.set_mode(ws.MODE_QUOTE, instrument_tokens)
             logger.info(f"Subscribed to {len(instrument_tokens)} instruments")
+        else:
+            logger.info("WebSocket connected but no trades to monitor yet")
     
     def on_close(self, ws, code, reason):
         """Handle websocket close"""
@@ -484,13 +489,16 @@ class TradeMonitor:
     
     def start_monitoring(self):
         """Start monitoring trades with websocket"""
-        if not self.trades:
-            logger.warning("No trades to monitor")
-            return
-        
         if not self.kite:
             logger.error("No valid Kite session")
             return
+        
+        if not self.trades:
+            logger.info("No trades to monitor yet. Waiting for new trades...")
+            logger.info("💡 Run GetEntry.py to place trades, or add trades manually to trades.json")
+            logger.info("🔄 Monitor will check for new trades every 30 seconds")
+        else:
+            logger.info(f"Starting monitoring for {len(self.trades)} trades")
         
         try:
             # Get access token from kite session
@@ -507,19 +515,46 @@ class TradeMonitor:
             
             logger.info("Starting trade monitoring...")
             
-            # Connect to websocket
-            self.kws.connect(threaded=True)
+            # Connect to websocket only if we have trades
+            if self.trades:
+                self.kws.connect(threaded=True)
+                logger.info("WebSocket connected for live price monitoring")
+            else:
+                logger.info("No trades yet - WebSocket will connect when trades are available")
             
             # Keep the main thread alive
             try:
                 last_reload = time.time()
                 last_status_check = time.time()
+                last_websocket_attempt = time.time()
+                last_status_message = time.time()
+                
                 while True:
                     time.sleep(1)
                     
+                    # Show status message every 5 minutes
+                    if time.time() - last_status_message > 300:  # 5 minutes
+                        if self.trades:
+                            logger.info(f"📊 Monitor running - {len(self.trades)} trades active, WebSocket: {'Connected' if self.is_connected else 'Disconnected'}")
+                        else:
+                            logger.info("🔄 Monitor running - Waiting for trades...")
+                        last_status_message = time.time()
+                    
                     # Reload trades every 30 seconds to check for new trades
                     if time.time() - last_reload > 30:
+                        old_trade_count = len(self.trades)
                         self.reload_trades()
+                        new_trade_count = len(self.trades)
+                        
+                        # If new trades were added, connect to websocket
+                        if new_trade_count > old_trade_count and not self.is_connected:
+                            logger.info(f"New trades detected! Connecting to WebSocket...")
+                            try:
+                                self.kws.connect(threaded=True)
+                                logger.info("✅ WebSocket connected for new trades")
+                            except Exception as e:
+                                logger.error(f"Failed to connect WebSocket: {e}")
+                        
                         last_reload = time.time()
                     
                     # Check order status every 60 seconds to remove completed trades
@@ -527,9 +562,15 @@ class TradeMonitor:
                         self.check_all_trades_status()
                         last_status_check = time.time()
                     
-                    if not self.is_connected:
+                    # Attempt to reconnect websocket if disconnected and we have trades
+                    if not self.is_connected and self.trades and time.time() - last_websocket_attempt > 30:
                         logger.warning("WebSocket disconnected, attempting to reconnect...")
-                        time.sleep(5)
+                        try:
+                            self.kws.connect(threaded=True)
+                            logger.info("✅ WebSocket reconnected")
+                        except Exception as e:
+                            logger.error(f"WebSocket reconnection failed: {e}")
+                        last_websocket_attempt = time.time()
             except KeyboardInterrupt:
                 logger.info("Stopping trade monitor...")
                 

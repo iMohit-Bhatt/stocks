@@ -361,7 +361,7 @@ def run_daily_job():
     print("=" * 50)
     
     # Wait until 9:45 AM IST for the first run
-    wait_until_target_time(9, 45)
+    wait_until_target_time(10, 00)
     
     while True:
         try:

@@ -2,7 +2,7 @@ from kiteconnect import KiteConnect
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 import pandas as pd
-import json, os
+import json, os, time
 from pytz import timezone
 import glob
 
@@ -47,6 +47,9 @@ def get_latest_stocks_data():
 def get_kite_session():
     # Initialize Kite
     kite = KiteConnect(api_key=os.getenv("API_KEY"))
+    
+    # Configure longer timeout for better reliability
+    kite.reqsession.timeout = 30  # 30 seconds timeout
     
     # Check if token file exists and is not expired
     token_file = "kite_token.json"
@@ -96,6 +99,8 @@ kite = get_kite_session()
 def refresh_kite_session():
     global kite
     try:
+        # Ensure timeout is set
+        kite.reqsession.timeout = 30
         # Test if current session is still valid by making a simple API call
         kite.instruments("NSE")
         print("✅ Kite session is still valid")
@@ -118,8 +123,31 @@ def job():
     
     print(f"Found {len(symbols)} stocks to analyze: {symbols}")
 
-    # 🔍 Get instrument dump and map symbols to tokens
-    instrument_df = pd.DataFrame(kite.instruments("NSE"))
+    # 🔍 Get instrument dump and map symbols to tokens with retry
+    print("📡 Fetching NSE instruments...")
+    max_retries = 3
+    instrument_df = None
+    
+    for attempt in range(1, max_retries + 1):
+        try:
+            print(f"Attempt {attempt}/{max_retries} to get instruments...")
+            instruments = kite.instruments("NSE")
+            instrument_df = pd.DataFrame(instruments)
+            print(f"✅ Successfully got {len(instrument_df)} instruments")
+            break
+        except Exception as e:
+            print(f"❌ Attempt {attempt} failed: {e}")
+            if attempt < max_retries:
+                print(f"⏳ Waiting 5 seconds before retry...")
+                time.sleep(5)
+            else:
+                print("❌ All attempts failed. Exiting...")
+                return
+    
+    if instrument_df is None:
+        print("❌ Failed to get instruments after all retries")
+        return
+    
     symbol_token_map = {
         row['tradingsymbol']: row['instrument_token']
         for _, row in instrument_df.iterrows()

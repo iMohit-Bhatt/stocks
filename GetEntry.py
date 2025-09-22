@@ -73,6 +73,9 @@ def get_kite_session():
     # Initialize Kite
     kite = KiteConnect(api_key=os.getenv("API_KEY"))
     
+    # Configure longer timeout for better reliability
+    kite.reqsession.timeout = 30  # 30 seconds timeout
+    
     # Check if token file exists and is not expired
     token_file = "kite_token.json"
     if os.path.exists(token_file):
